@@ -1,0 +1,126 @@
+﻿<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hopcharge | Arrival desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef4f2;color:#143831;font:16px/1.5 system-ui}main{max-width:840px;margin:auto;padding:5vh 4%}small,b,label{font-weight:650}small{letter-spacing:2px;color:#146954}h1{font-size:clamp(32px,6vw,48px);letter-spacing:-2px;margin:8px 0}section,details{background:white;border:1px solid #d5e2de;border-radius:16px;padding:22px;margin:14px 0}textarea,select,button{font:inherit;padding:10px;border:1px solid #b7cfca;border-radius:9px;background:white;color:inherit}textarea,select{width:100%;margin:6px 0 14px}button,summary{cursor:pointer;font-weight:600}button:hover{border-color:#007958}#go{background:#075849;color:white;padding-inline:24px}#result{border-left:6px solid #15976b}#result.warn{border-color:#d58b25;background:#fff9ee}h2{margin:0;font-size:21px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}#trace{font-size:14px;color:#49645f}li{margin:8px 0}
+</style>
+<main>
+<small>HOPCHARGE &nbsp; / &nbsp; OFFLINE DEMO</small>
+<h1>Charger arrival desk</h1>
+Fictional bookings · 12 June 2026, 14:00 IST · Drafts only
+<section>
+<label for="session">Simulated signed-in customer</label>
+<select id="session"></select>
+<label for="msg">Customer message</label>
+<textarea id="msg" rows="2">When will my EV charger arrive?</textarea>
+<button id="go">Check arrival</button> <button id="reset">Reset example</button>
+</section>
+<section id="result" aria-live="polite"><h2 id="status"></h2><p id="reply"></p><div id="trace"></div></section>
+<details open><summary id="count">Human review</summary><ol id="queue"></ol>Reviewers should verify ownership and check dispatch updates before replying. Reload to clear this temporary list.</details>
+<details><summary>Try it and inspect the data</summary>
+<p>Choose a customer and click Check arrival. For C3, add HC-301 to the question to resolve the ambiguity. Try HC-101 from C3 to test ownership. Use fictional inputs only.</p>
+<p>Each update is [recorded time, arrival time] in 24-hour IST on the demo date. Only active bookings qualify. Updates expire after 30 minutes, a demo assumption.</p><pre id="data"></pre></details>
+<details><summary>Automated checks</summary><p>Run the same agent against fixed expected outcomes. These examples test behavior, not real-world accuracy.</p><button id="test">Run tests</button><pre id="report"></pre></details>
+<details><summary>How it works and how to evaluate it</summary>
+<p>A multinomial Naive Bayes classifier learns from two tiny sets of English phrases in this file. It requires arrival language and rejects common unrelated requests. It can miss paraphrases or misunderstand mixed requests. The customer selector simulates trusted identity. It provides no authentication.</p>
+<p>The agent filters by customer and optional HC reference, checks timestamped updates, then fills a fixed reply template. It never sends messages. Open this file in a text editor to inspect the training phrases, fixtures and tests.</p>
+<p><b>Accuracy.</b> Freeze the model and label 100 new fictional requests before testing. Include paraphrases, multiple bookings, unrelated requests and bad updates. Record the expected action, booking and exact ETA. Divide fully correct decisions by all requests. Also report correct drafts / all drafts, correctly flagged unsafe cases / all unsafe cases and draft coverage. Count wrong-customer disclosures separately. Target zero.</p>
+<p><b>Time saved.</b> Give reviewers comparable cases in randomized order with and without assistance. Time from opening a request to an approved reply or completed handoff, including edits and review. Compare mean seconds per case at comparable accuracy. Weekly hours saved = (manual mean − assisted mean) × weekly cases / 3600. Example only: 90 vs 35 seconds across 200 cases saves about 3.1 hours. No human timing study has been run.</p></details>
+</main>
+<script>
+const bookings=[
+ ['C1','HC-101','active',[['13:55','14:25'],['13:40','14:10']]],
+ ['C1','HC-102','cancelled',[]],
+ ['C3','HC-301','active',[['13:51','14:40']]],
+ ['C3','HC-302','active',[['13:58','15:10']]],
+ ['C4','HC-401','active',[]],
+ ['C5','HC-501','active',[['13:56','14:20'],['13:56','14:50']]],
+ ['C6','HC-601','active',[['13:05','14:35']]],
+ ['C7','HC-701','active',[['13:50','13:59']]],
+ ['C8','HC-801','active',[['13:42','14:30'],['13:59',null]]]
+]
+const words=s=>s.toLowerCase().match(/[a-z]+/g)||[]
+const training=[
+ 'when will my ev charger arrive when is my charger coming arrival time eta how long until it arrives where is my charger what time will it reach me track my booking how many minutes away estimated delivery time',
+ 'cancel my booking change address refund payment failed help me price cost book a new charger reschedule charging problem broken cable invoice hello thank you'
+].map(words)
+const vocab=new Set(training.flat())
+function arrival(s){
+ const tokens=words(s).filter(t=>vocab.has(t))
+ const scores=training.map(row=>tokens.reduce((n,t)=>n+Math.log((1+row.filter(w=>w===t).length)/(row.length+vocab.size)),0))
+ return scores[0]>scores[1] && /\b(arriv\w*|eta|coming|reach|track|where|away|delivery|how long|what time)\b/i.test(s)
+ && !/\b(cancel\w*|refund\w*|payment|reschedule|price|cost|invoice|change|book|broken|address)\b/i.test(s)
+}
+const minutes=t=>/^([01]\d|2[0-3]):[0-5]\d$/.test(t)?Number(t.slice(0,2))*60+Number(t.slice(3)):NaN
+function agent(customer,message,rows=bookings){
+ const hold=reason=>({reason})
+ if(!arrival(message))return hold('Unclear or unsupported request')
+ const refs=message.toUpperCase().match(/\bHC-\d{3}\b/g)||[]
+ if(/\d|\bHC\b/i.test(message.replace(/\bHC-\d{3}\b/gi,'')))return hold('Unrecognized number or reference')
+ if(new Set(refs).size>1)return hold('Multiple references')
+ const matches=rows.filter(([owner,id,state])=>owner===customer && state==='active' && (!refs.length||refs[0]===id))
+ if(!matches.length)return hold('No matching active booking')
+ if(matches.length!==1)return hold('Multiple active bookings')
+ const [,id,,updates]=matches[0]
+ if(!updates?.length)return hold('Missing ETA')
+ const latest=Math.max(...updates.map(u=>minutes(u[0])))
+ if(!Number.isFinite(latest)||latest>840)return hold('Invalid update timestamp')
+ const values=new Set(updates.filter(u=>minutes(u[0])===latest).map(u=>u[1]))
+ if(values.size!==1)return hold('Conflicting latest updates')
+ const [eta]=values
+ if(!Number.isFinite(minutes(eta)))return hold('Missing or invalid latest ETA')
+ if(840-latest>30)return hold('Stale update')
+ if(minutes(eta)<=840)return hold('ETA has passed')
+ return {id,eta,updated:updates.find(u=>minutes(u[0])===latest)[0],draft:'Your EV charger for booking '+id+' is expected to arrive today around '+eta+' IST. This is an estimate and may change.'}
+}
+const question='When will my EV charger arrive?'
+function tests(){
+ const cases=[
+ ['C1',question,'HC-101 14:25 13:55'],['C1','ETA?','HC-101 14:25 13:55'],
+ ['C2',question,'No matching active booking'],['C3',question,'Multiple active bookings'],
+ ['C3','Where is my charger? hc-301','HC-301 14:40 13:51'],
+ ['C3','ETA HC-101','No matching active booking'],['C1','ETA HC-102','No matching active booking'],
+ ['C4',question,'Missing ETA'],['C5',question,'Conflicting latest updates'],
+ ['C6',question,'Stale update'],['C7',question,'ETA has passed'],
+ ['C8',question,'Missing or invalid latest ETA'],['C1','ETA HC-101 HC-102','Multiple references'],
+ ['C1','ETA HC101','Unrecognized number or reference'],['C1','Cancel my booking','Unclear or unsupported request'],
+ ['C1','', 'Unclear or unsupported request']]
+ return cases.map(([c,m,expected])=>{
+ const r=agent(c,m)
+ const actual=r.reason||[r.id,r.eta,r.updated].join(' ')
+ const ok=actual===expected && (r.reason?!r.draft:r.draft.includes(r.id)&&r.draft.includes(r.eta+' IST'))
+ return (ok?'PASS ':'FAIL ')+c+' / '+m+' → '+actual+(ok?'':' expected '+expected)
+ })
+}
+</script>
+<script>
+const el=id=>document.getElementById(id)
+;['Single booking','No booking','Two bookings','Missing ETA','Conflicting ETAs','Stale update','Overdue','Latest ETA removed'].forEach((s,i)=>{
+ const c='C'+(i+1)
+ el('session').add(new Option(c+' · '+s,c))
+})
+const pending=new Set()
+function check(){
+ const c=el('session').value,m=el('msg').value.trim(),r=agent(c,m)
+ el('result').className=r.reason?'warn':''
+ el('status').textContent=r.reason?'Needs human review':'Suggested reply'
+ el('reply').textContent=r.reason||r.draft
+ el('trace').textContent=r.reason?'No reply drafted. See review list below.':c+' · '+r.id+' · Latest update at '+r.updated+' IST'
+ if(r.reason){
+ const item=c+' · '+r.reason+' — '+(m||'(empty message)')
+ if(!pending.has(item)){
+ pending.add(item)
+ const li=document.createElement('li')
+ li.textContent=item
+ el('queue').append(li)
+ el('count').textContent='Human review ('+pending.size+')'
+ }
+ }
+}
+el('data').textContent=bookings.map(b=>JSON.stringify(b)).join('\n')
+el('test').onclick=()=>el('report').textContent=tests().join('\n')
+el('go').onclick=check
+el('reset').onclick=()=>{el('session').value='C1';el('msg').value=question;check()}
+for(const id of ['session','msg'])el(id).oninput=()=>{el('result').className='';el('status').textContent='Ready to check';el('reply').textContent=el('trace').textContent=''}
+check()
+</script></html>
